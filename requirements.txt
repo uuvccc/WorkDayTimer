@@ -1,7 +1,9 @@
 # WorkDayTimer requirements
 # This file lists the dependencies required to run the application
 
-PyQt5>=5.15.0
+# 上限排除 5.15.12：该版本在 windows-latest 上创建 QApplication 会崩溃（Qt 启动
+# 失败弹窗阻塞进程，CI 里表现为测试步骤静默挂起），5.15.11 已验证可用
+PyQt5>=5.15.0,<5.15.12
 keyboard>=0.13.5
 mouse>=0.7.1
 Pillow>=9.0.0
