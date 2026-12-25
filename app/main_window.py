@@ -2,7 +2,7 @@ import os
 import random
 import datetime
 from PyQt5.QtCore import Qt, QTimer, QEvent, QObject
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt5.QtWidgets import QWidget, QLabel, QMessageBox, QApplication, QSystemTrayIcon, QVBoxLayout
 
 from app.config.constants import (
@@ -19,6 +19,7 @@ from app.ui import (
     ReminderDialog,
     CustomAsciiHelpDialog,
     ascii_art,
+    ascii_aquarium,
 )
 from app.utils.image import transparent_pixmap
 from app.utils.logger import logger
@@ -47,6 +48,57 @@ class ManualUpdateCheckEvent(QEvent):
         self.has_update = has_update
         self.latest_version = latest_version
         self.current_version = current_version
+
+
+class WorkProgressGrid(QWidget):
+    """工作时长刻度格：12 格按当日进度逐格点亮。
+
+    纯图形指示取代原先的 "⏳ 剩余秒数" 文本：格子总数固定，一眼就能看出
+    今天走完了几格、还剩几格，也不会因为数字位数变化导致标签左右抖动。
+    最后 10 分钟已点亮的格转橙红，配合 sleepy 动画提示快下班。
+    """
+
+    COLUMNS = 6            # 每行 6 格
+    CELL_COUNT = 12        # 12 格对应一整天的工作时长
+    CELL_SIZE = 10
+    GAP = 3
+    URGENT_MINUTES = 10
+
+    FILLED_COLOR = QColor(0, 0, 0, 210)
+    EMPTY_COLOR = QColor(0, 0, 0, 55)
+    URGENT_COLOR = QColor(232, 70, 58, 230)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # 不拦截鼠标：点击穿透到主窗口，拖动窗口与右键菜单行为保持不变
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._filled = 0
+        self._urgent = False
+        rows = (self.CELL_COUNT + self.COLUMNS - 1) // self.COLUMNS
+        width = self.COLUMNS * self.CELL_SIZE + (self.COLUMNS - 1) * self.GAP
+        height = rows * self.CELL_SIZE + (rows - 1) * self.GAP
+        self.setFixedSize(width, height)
+
+    def set_state(self, progress, urgent=False):
+        """progress 为 0-100 的完成百分比；格子数或紧急态未变时不重绘。"""
+        filled = int(progress / 100 * self.CELL_COUNT)
+        filled = max(0, min(self.CELL_COUNT, filled))
+        if filled == self._filled and urgent == self._urgent:
+            return
+        self._filled = filled
+        self._urgent = urgent
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        filled_color = self.URGENT_COLOR if self._urgent else self.FILLED_COLOR
+        for index in range(self.CELL_COUNT):
+            row, column = divmod(index, self.COLUMNS)
+            x = column * (self.CELL_SIZE + self.GAP)
+            y = row * (self.CELL_SIZE + self.GAP)
+            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE,
+                             filled_color if index < self._filled else self.EMPTY_COLOR)
+        painter.end()
 
 
 class _DragFilter(QObject):
@@ -123,6 +175,10 @@ class MainWindow(QWidget):
         self.time_label.setAlignment(Qt.AlignCenter)
         self.time_label.setStyleSheet("background: transparent; color: #000000; font-size: 10px; font-weight: bold;")
 
+        # 工作时长刻度格：常驻底部的纯图形进度指示
+        self.work_start_time = None
+        self.progress_grid = WorkProgressGrid(self)
+
         # 动画文件名标签：常驻底部小字，仅 ASCII 模式显示当前播放的动画文件名
         self.filename_label = QLabel('', self)
         self.filename_label.setAlignment(Qt.AlignCenter)
@@ -156,6 +212,7 @@ class MainWindow(QWidget):
         # 水平居中固定：adjustSize() 让 label 宽度随文本变宽变窄，
         # 若不做水平居中，文本中心点会左右漂移（倒计时跳来跳去）。
         layout.addWidget(self.time_label, 0, Qt.AlignHCenter)
+        layout.addWidget(self.progress_grid, 0, Qt.AlignHCenter)
         layout.addWidget(self.filename_label, 0, Qt.AlignHCenter)
 
         self.setParent(None)
@@ -179,10 +236,11 @@ class MainWindow(QWidget):
             time_service.write_start_time(current_time)
 
         is_flexible = config_manager.is_flexible
-        _, work_end_time, job_record_time = time_service.calculate_work_end_time(
+        work_start_time, work_end_time, job_record_time = time_service.calculate_work_end_time(
             start_time=current_time, is_flexible=is_flexible
         )
 
+        self.work_start_time = work_start_time
         self.timer_expiry = work_end_time
         logger.info(f"Timer setup: now={current_time.strftime('%H:%M')}, "
                      f"flexible={is_flexible}, work_end={work_end_time.strftime('%H:%M')}")
@@ -354,19 +412,22 @@ class MainWindow(QWidget):
         )
 
     def update_timer_display(self):
-        seconds = 0
-        if hasattr(self, 'reminder_timer') and self.reminder_timer and self.reminder_timer.isActive():
-            seconds = self.reminder_timer.remainingTime() / 1000.0
+        self._update_work_progress()
 
         custom_timer_seconds = 0
         if hasattr(self, 'custom_timer') and self.custom_timer and self.custom_timer.isActive():
             custom_timer_seconds = self.custom_timer.remainingTime() / 1000.0
 
-        display_text = '⏳ {:.0f}s'.format(seconds)
+        # 下班倒计时改用刻度格表示，文本只保留自定义计时器的剩余时间
+        display_text = ''
         if custom_timer_seconds > 0:
-            display_text += '  ⏱️ {:.0f}s'.format(custom_timer_seconds)
-        self.time_label.setText(display_text)
-        self.time_label.adjustSize()
+            minutes, seconds = divmod(int(custom_timer_seconds), 60)
+            display_text = '⏱ {}:{:02d}'.format(minutes, seconds)
+        if display_text != self.time_label.text():
+            self.time_label.setText(display_text)
+            self.time_label.adjustSize()
+        # 空标签直接隐藏，避免在宠物和刻度格之间留一条空白
+        self.time_label.setVisible(bool(display_text))
 
         # 每 60s 重新掷一次显示模式：一半概率图片 / 一半概率 ASCII 动画
         now = datetime.datetime.now()
@@ -383,6 +444,24 @@ class MainWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.show()
 
+    def _update_work_progress(self):
+        """按当日实际时间刷新刻度格（不依赖下班提醒是否开启）。
+
+        原先的秒数取自 reminder_timer，一旦关闭「下班提醒」该定时器不存在，
+        显示就永远停在 0；这里改用 work_start_time / timer_expiry 自己算。
+        """
+        if self.work_start_time is None or self.timer_expiry is None:
+            return
+        now = datetime.datetime.now()
+        total_seconds = (self.timer_expiry - self.work_start_time).total_seconds()
+        if total_seconds <= 0:
+            return
+        progress = (now - self.work_start_time).total_seconds() / total_seconds * 100
+        progress = max(0.0, min(100.0, progress))
+        remaining_seconds = (self.timer_expiry - now).total_seconds()
+        urgent = 0 < remaining_seconds <= WorkProgressGrid.URGENT_MINUTES * 60
+        self.progress_grid.set_state(progress, urgent)
+
     # ── ASCII 动画播放器 ───────────────────────────────────
 
     def _setup_ascii_animation(self):
@@ -393,6 +472,10 @@ class MainWindow(QWidget):
         self._scene_name = None
         self._frame_index = 0
         self._celebrating = False
+
+        # 鱼缸（动态场景）：抽中后接管显示到 _aquarium_until 为止
+        self._aquarium_until = None
+        self._aquarium_scene = None
 
         self._ascii_timer = QTimer(self)
         self._ascii_timer.timeout.connect(self._advance_ascii_frame)
@@ -418,7 +501,7 @@ class MainWindow(QWidget):
             logger.warning("No ascii scenes available after reload")
             return
         # 当前场景可能已随外部文件删除而消失，重置后再决策
-        if self._scene_name not in ascii_art.SCENES:
+        if self._scene_of(self._scene_name) is None:
             self._scene_name = None
         # 正停在待机场景上时换一个新场景，让重载效果立刻可见；
         # 时钟/庆祝/提醒场景保持不动，避免打断正在进行的状态
@@ -430,20 +513,36 @@ class MainWindow(QWidget):
         logger.info("Reloaded ascii animations (external: %s)", len(loaded))
 
     def _advance_ascii_frame(self):
-        scene = ascii_art.SCENES[self._scene_name]
-        self._frame_index = (self._frame_index + 1) % len(scene["frames"])
-        self.ascii_label.setText(ascii_art.render_frame(scene, self._frame_index))
+        scene = self._scene_of(self._scene_name)
+        if scene is None:
+            return
+        tank = scene.get("_tank")
+        if tank is None:
+            self._frame_index = (self._frame_index + 1) % len(scene["frames"])
+            frame = None
+        else:
+            # 鱼缸：没有固定帧序列，每帧按鱼的当前状态现算
+            frame = tank.next_frame()
+        self.ascii_label.setText(
+            ascii_art.render_frame(scene, self._frame_index, frame))
+
+    def _scene_of(self, name):
+        """按场景名取场景字典：鱼缸是动态场景，其余来自 ascii_art.SCENES。"""
+        if name == ascii_aquarium.AQUARIUM_SCENE_NAME:
+            return self._aquarium_scene
+        return ascii_art.SCENES.get(name)
 
     def _set_scene(self, name):
         """切换场景并重置播放（fps/颜色/文本格式跟着场景走）。"""
-        if name not in ascii_art.SCENES:
+        scene = self._scene_of(name)
+        if scene is None:
             # 场景可能随文件被删而消失（默认动画也来自外部文件），回退到待机场景
             name = self._idle_scene
+            scene = self._scene_of(name)
         if name is None or name == self._scene_name:
             return
         self._scene_name = name
         self._frame_index = 0
-        scene = ascii_art.SCENES[name]
         self.filename_label.setText(scene.get("_filename", name))
         if scene.get("rainbow"):
             self.ascii_label.setTextFormat(Qt.RichText)
@@ -461,7 +560,9 @@ class MainWindow(QWidget):
         if self._scene_name is None:
             self._set_scene(self._decide_scene())
         elif not self._ascii_timer.isActive():
-            scene = ascii_art.SCENES[self._scene_name]
+            scene = self._scene_of(self._scene_name)
+            if scene is None:
+                return
             self._ascii_timer.setInterval(int(1000 / scene["fps"]))
             self._ascii_timer.start()
             self._advance_ascii_frame()
@@ -481,9 +582,54 @@ class MainWindow(QWidget):
             self._pick_random_image()
 
     def _roll_mode(self):
-        """每 60s 重新掷一次显示模式：一半概率图片 / 一半概率 ASCII。"""
+        """每 60s 重新掷一次显示模式：小概率进鱼缸，否则一半图片 / 一半 ASCII。"""
+        if self._aquarium_active():
+            # 鱼缸播放中：不重掷，让它播满 3 分钟
+            return
+        if random.random() < ascii_aquarium.AQUARIUM_CHANCE:
+            self._start_aquarium()
+            return
         self._display_mode = random.choice(['image', 'ascii'])
         logger.info(f"Display mode re-rolled: {self._display_mode}")
+        self._apply_mode()
+
+    def _aquarium_active(self):
+        """鱼缸是否仍在播放期内；过期则顺手清掉标记，回到常规场景判定。"""
+        if self._aquarium_until is None:
+            return False
+        if datetime.datetime.now() >= self._aquarium_until:
+            self._aquarium_until = None
+            logger.info("Aquarium finished")
+            return False
+        return True
+
+    def _aquarium_grid(self):
+        """按 ascii_label 的实际尺寸与 Consolas 字符宽高，算出鱼缸的字符网格。"""
+        metrics = QFontMetrics(self.ascii_label.font())
+        char_w = max(1, metrics.horizontalAdvance("M"))
+        char_h = max(1, metrics.height())
+        return (max(8, (self.ascii_label.width() - 2) // char_w),
+                max(3, (self.ascii_label.height() - 2) // char_h))
+
+    def _start_aquarium(self):
+        """抽中鱼缸：按宠物窗口的字符容量新建一缸随机游动的鱼并接管显示。"""
+        # 隐藏的控件不会被布局分配空间：图片模式下直接量 ascii_label 会读到
+        # 偏小的旧高度，鱼缸会被压扁。先切到 ASCII 并刷新布局，再量尺寸。
+        self._display_mode = 'ascii'
+        self.countdown_label.hide()
+        self.ascii_label.show()
+        self.filename_label.show()
+        self.layout().activate()
+        cols, rows = self._aquarium_grid()
+        self._aquarium_scene = ascii_aquarium.build_scene(
+            ascii_aquarium.FishTank(cols, rows))
+        self._aquarium_until = datetime.datetime.now() + datetime.timedelta(
+            seconds=ascii_aquarium.AQUARIUM_DURATION)
+        # 清空当前场景名，强制 _apply_mode 重新挂载动态场景
+        self._scene_name = None
+        logger.info(f"Aquarium started: grid={cols}x{rows}, "
+                    f"fish={len(self._aquarium_scene['_tank'].fish)}, "
+                    f"duration={ascii_aquarium.AQUARIUM_DURATION}s")
         self._apply_mode()
 
     def _pick_random_image(self):
@@ -518,6 +664,9 @@ class MainWindow(QWidget):
         self._set_scene(target)
 
     def _decide_scene(self):
+        # 鱼缸优先：抽中后 3 分钟内接管显示，压过时钟/庆祝/犯困
+        if self._aquarium_active():
+            return ascii_aquarium.AQUARIUM_SCENE_NAME
         custom = getattr(self, 'custom_timer', None)
         if custom is not None and custom.isActive():
             return 'clock'

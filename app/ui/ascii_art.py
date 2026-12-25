@@ -251,14 +251,16 @@ def _row_colors(color, n):
 NBSP = "\u00a0"
 
 
-def render_frame(scene, index):
+def render_frame(scene, index, frame=None):
     """返回场景第 index 帧的显示文本。
 
+    frame 显式传入时直接用它：动态场景（如鱼缸）每帧现算，没有固定帧序列。
     rainbow 场景返回富文本（每行一个 <span> 颜色 + <br>），
     否则返回多行纯文本（颜色由 QLabel 的 QSS 控制）。
     帧内空格已全部替换为 NBSP（见上），保证逐行对齐。
     """
-    frame = scene["frames"][index % len(scene["frames"])]
+    if frame is None:
+        frame = scene["frames"][index % len(scene["frames"])]
     if scene.get("rainbow"):
         colors = _row_colors(scene["color"], len(frame))
         lines = [f'<span style="color:{c}">{html.escape(row).replace(" ", NBSP)}</span>'

@@ -6,6 +6,7 @@ from .dialogs import (
     CustomAsciiHelpDialog,
 )
 from . import ascii_art
+from . import ascii_aquarium
 
 __all__ = [
     'TrayMenu',
@@ -13,5 +14,6 @@ __all__ = [
     'CustomTimerDialog',
     'ReminderDialog',
     'CustomAsciiHelpDialog',
-    'ascii_art'
+    'ascii_art',
+    'ascii_aquarium',
 ]
