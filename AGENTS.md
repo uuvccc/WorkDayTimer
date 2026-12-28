@@ -98,7 +98,12 @@ python build.py
 - 全量回退：manifest 拉取失败、任一文件下载/校验失败、或没有文件差异时，自动改为下载完整 `MiniTools.zip`
 - 下载加速：先直连 GitHub，失败后依次尝试 `GITHUB_PROXY_MIRRORS` 列表中的镜像
 - 安全校验：逐文件 sha256 + 大小校验；全量包额外校验 zip 头 PK 魔数（防止代理返回 HTML 错误页）
-- 安装：生成 `updater.bat`，请求管理员权限 → taskkill → robocopy 复制暂存目录（增量时只含变化文件）→ 重启
+- 安装：生成 `updater.bat`（应用目录）→ 目录不可写时才提权 → 轮询等待/taskkill 结束旧进程 →
+  备份将被覆盖的文件 → robocopy 复制暂存目录（增量时只含变化文件）→ 校验 exe 大小 →
+  拉起新版本；启动失败自动回滚到备份并重启旧版本，全过程记录到 `update.log`
+  - 脚本内禁用 `timeout`：更新脚本由 GUI 进程启动、没有 stdin，`timeout` 会立刻报
+    "Input redirection is not supported" 退出，导致复制与运行中的 exe 抢锁、最后不重启应用；延时应使用 `ping -n`
+  - 任何分支都必须重新拉起应用（由应用自己 `exit`），不能有 pause / 直接退出的路径
 
 ## 打包与发布约定（2026-10）
 

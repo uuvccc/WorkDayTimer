@@ -139,9 +139,40 @@ class TestPrepareUpdaterScript(unittest.TestCase):
             self.assertTrue(script)
             with open(script, encoding="utf-8") as f:
                 content = f.read()
-            self.assertIn('taskkill /f /im "MiniTools.exe"', content)
-            self.assertIn(f'start "" /D "{tmp}" "MiniTools.exe"', content)
+            # 脚本内以变量持有真实 exe 名，结束前必须重新拉起它
+            self.assertIn('set "EXE_NAME=MiniTools.exe"', content)
+            self.assertIn('taskkill /f /im "%EXE_NAME%"', content)
+            self.assertIn('start "" /D "%APP_DIR%" "%EXE_NAME%"', content)
             self.assertNotIn("python.exe", content.lower())
+
+    def test_script_keeps_app_alive(self):
+        """更新失败也必须把应用拉起来，并带备份/回滚与日志，不能 pause 卡住。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = self._make_exe(tmp)
+            staging = os.path.join(tmp, "staging")
+            os.makedirs(staging)
+            with patch.object(update_service_module, "_is_packaged", return_value=True):
+                script = update_service.prepare_updater_script(staging, exe)
+            with open(script, encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("update.log", content)
+            self.assertIn(":rollback", content)
+            self.assertNotIn("pause", content)
+            # 复制失败分支（robocopy >= 8）也直接走启动流程
+            self.assertIn("if !COPY_RC! GEQ 8 goto launch_new", content)
+
+    def test_script_elevates_only_when_not_writable(self):
+        """不应该每次更新都无条件提权（用户点掉 UAC 会导致应用再也起不来）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = self._make_exe(tmp)
+            staging = os.path.join(tmp, "staging")
+            os.makedirs(staging)
+            with patch.object(update_service_module, "_is_packaged", return_value=True):
+                script = update_service.prepare_updater_script(staging, exe)
+            with open(script, encoding="utf-8") as f:
+                content = f.read()
+            self.assertNotIn("NET SESSION", content)
+            self.assertIn(".update_probe", content)
 
 
 if __name__ == "__main__":

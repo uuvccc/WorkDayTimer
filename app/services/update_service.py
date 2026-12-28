@@ -100,6 +100,153 @@ def _select_files_to_fetch(manifest_files, app_dir):
     return to_fetch
 
 
+# 更新脚本模板（占位符由 prepare_updater_script 替换）。
+# 设计目标：无论复制成功与否，脚本结束时应用都必须重新跑起来；
+# 提权只在应用目录不可写时进行，避免用户点掉 UAC 后没人拉起应用。
+# 全程写 update.log（应用目录下），下次出问题可直接看日志。
+_UPDATER_TEMPLATE = r"""@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+
+set "APP_DIR=__APP_DIR__"
+set "EXE_NAME=__EXE_NAME__"
+set "SRC_DIR=__SRC_DIR__"
+set "BACKUP_DIR=%TEMP%\MiniTools_update_backup"
+set "LOG_FILE=%APP_DIR%\update.log"
+set "NEW_EXE_SIZE=__NEW_EXE_SIZE__"
+set "STARTS=0"
+
+call :log "==== update start ===="
+call :log "app_dir=!APP_DIR!"
+call :log "src_dir=!SRC_DIR!"
+
+rem 1) Only elevate when the app directory is really not writable. Always
+rem    elevating means a declined UAC prompt leaves the user with no app at all.
+del /q "%APP_DIR%\.update_probe" >nul 2>&1
+break > "%APP_DIR%\.update_probe" 2>nul
+if not exist "%APP_DIR%\.update_probe" (
+    call :log "app dir not writable, relaunching elevated"
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs" 2>nul
+    exit /b
+)
+del /q "%APP_DIR%\.update_probe" >nul 2>&1
+
+cd /d "%APP_DIR%"
+
+rem 2) Wait up to 10s for the old process to exit, then force kill it.
+rem    NOTE: never use timeout.exe here - the updater is started by a GUI app
+rem    without stdin, so timeout aborts instantly ("Input redirection is not
+rem    supported") and the copy would race against the still running exe.
+set /a WAITED=0
+:wait_exit
+tasklist /fi "imagename eq %EXE_NAME%" 2>nul | find /i "%EXE_NAME%" >nul
+if errorlevel 1 goto backup_files
+set /a WAITED+=1
+if !WAITED! GEQ 10 (
+    call :log "app still running after ~10s, force killing"
+    taskkill /f /im "%EXE_NAME%" >nul 2>&1
+    call :sleep 2
+    goto backup_files
+)
+call :sleep 1
+goto wait_exit
+
+:backup_files
+rem 3) Back up files that are about to be overwritten, so a failed start can
+rem    be rolled back instead of leaving a broken installation behind.
+if exist "%BACKUP_DIR%" rmdir /s /q "%BACKUP_DIR%" >nul 2>&1
+for /r "%SRC_DIR%" %%F in (*) do (
+    set "SRC_FULL=%%F"
+    set "REL=!SRC_FULL:%SRC_DIR%\=!"
+    set "APP_FILE=%APP_DIR%\!REL!"
+    set "BAK_FILE=%BACKUP_DIR%\!REL!"
+    if exist "!APP_FILE!" (
+        for %%P in ("!BAK_FILE!") do (
+            if not exist "%%~dpP" mkdir "%%~dpP" >nul 2>&1
+        )
+        copy /y "!APP_FILE!" "!BAK_FILE!" >nul 2>&1
+    )
+)
+
+rem 4) Copy update files. Files that are not in the staging dir (settings.json,
+rem    logs, user animations) are kept untouched.
+robocopy "%SRC_DIR%" "%APP_DIR%" /E /IS /IT /R:2 /W:1 /NJH /NJS /NDL >nul
+set "COPY_RC=!ERRORLEVEL!"
+call :log "robocopy exit code = !COPY_RC!"
+if !COPY_RC! GEQ 8 goto launch_new
+
+rem 5) Verify the executable was replaced completely (a short size means the
+rem    copy was blocked or truncated).
+if "!NEW_EXE_SIZE!"=="0" goto launch_new
+set "CUR_SIZE=0"
+for %%F in ("%APP_DIR%\%EXE_NAME%") do set "CUR_SIZE=%%~zF"
+if "!CUR_SIZE!"=="!NEW_EXE_SIZE!" goto launch_new
+call :log "exe size mismatch (expected !NEW_EXE_SIZE!, got !CUR_SIZE!)"
+goto rollback
+
+:launch_new
+set "STARTS=0"
+call :launch_app
+if errorlevel 1 goto rollback
+call :log "update ok, application restarted"
+goto cleanup
+
+:rollback
+call :log "rolling back to previous files"
+if exist "%BACKUP_DIR%" (
+    robocopy "%BACKUP_DIR%" "%APP_DIR%" /E /IS /IT /R:2 /W:1 /NJH /NJS /NDL >nul
+) else (
+    call :log "no backup found, keeping current files"
+)
+set "STARTS=0"
+call :launch_app
+if errorlevel 1 goto rollback_failed
+call :log "rollback ok, previous version restarted"
+goto cleanup
+
+:rollback_failed
+call :log "rollback failed, manual reinstall required"
+powershell -NoProfile -Command "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('MiniTools update failed and the app could not be restarted. Please reinstall from MiniTools.zip.','MiniTools')" 2>nul
+(goto) 2>nul & del "%~f0"
+exit /b 1
+
+:cleanup
+if exist "%BACKUP_DIR%" rmdir /s /q "%BACKUP_DIR%" >nul 2>&1
+if exist "%SRC_DIR%" rmdir /s /q "%SRC_DIR%" >nul 2>&1
+rem (goto) moves the read pointer past EOF so deleting this script does not
+rem print "The batch file cannot be found."
+(goto) 2>nul & del "%~f0"
+exit /b
+
+:launch_app
+set /a STARTS+=1
+call :log "starting application (attempt !STARTS!)"
+start "" /D "%APP_DIR%" "%EXE_NAME%"
+set /a TICKS=0
+:wait_start
+call :sleep 1
+set /a TICKS+=1
+tasklist /fi "imagename eq %EXE_NAME%" 2>nul | find /i "%EXE_NAME%" >nul
+if errorlevel 1 goto wait_start_check
+rem The process showed up: make sure it is not crashing right after start.
+call :sleep 3
+tasklist /fi "imagename eq %EXE_NAME%" 2>nul | find /i "%EXE_NAME%" >nul
+if not errorlevel 1 exit /b 0
+:wait_start_check
+if !TICKS! GEQ 12 exit /b 1
+goto wait_start
+
+:sleep
+rem ~%1 seconds. ping is used because timeout.exe cannot run without stdin.
+set /a SLEEP_N=%~1+1
+ping -n !SLEEP_N! 127.0.0.1 >nul 2>&1
+exit /b
+
+:log
+>>"%LOG_FILE%" echo [%DATE% %TIME%] %~1
+exit /b
+"""
+
+
 class UpdateService:
     APP_NAME = "MiniTools"
     EXE_NAME = "MiniTools.exe"
@@ -359,6 +506,13 @@ class UpdateService:
         - 暂存目录中不存在的文件：保留（用户的 settings.json、自定义动画/图片、
           logs/ 等不会被删除）
         - 旧版本中已删除的文件：会残留（小项目可接受，避免误删用户数据）
+
+        脚本必须保证「应用一定会被重新拉起」，否则更新等于把应用弄丢：
+        - 应用目录可写时不提权（只在确实不可写时才请求管理员权限），
+          避免用户点掉 UAC 后旧进程已结束、新进程没人启动；
+        - 复制前先备份将被覆盖的文件，复制完校验 exe 大小，启动失败自动回滚；
+        - 复制失败（robocopy 返回 >= 8）时也直接拉起现有版本，不再 pause 卡住；
+        - 全过程写入应用目录下的 update.log，便于下次定位问题。
         """
         # 源码模式没有可替换的 exe，且 sys.executable 是 python.exe，
         # 绝不能把它当作更新目标（否则会覆盖 Python 安装目录并弹出解释器窗口）。
@@ -373,45 +527,23 @@ class UpdateService:
 
         try:
             app_dir = os.path.dirname(local_exe_path)
+            # 增量更新时暂存目录里通常没有 exe；有的话用它做复制后的完整性校验
+            staged_exe = os.path.join(temp_dir, exe_name)
+            new_exe_size = os.path.getsize(staged_exe) if os.path.isfile(staged_exe) else 0
+
             updater_script = os.path.join(app_dir, "updater.bat")
+            content = _UPDATER_TEMPLATE
+            for placeholder, value in (
+                ("__APP_DIR__", app_dir),
+                ("__EXE_NAME__", exe_name),
+                ("__SRC_DIR__", os.path.normpath(temp_dir)),
+                ("__NEW_EXE_SIZE__", str(new_exe_size)),
+            ):
+                content = content.replace(placeholder, value)
+
             with open(updater_script, "w", encoding="utf-8") as f:
-                f.write(f"""@echo off
-NET SESSION >NUL 2>&1
-IF %ERRORLEVEL% NEQ 0 (
-    echo Requesting administrator privileges...
-    powershell -Command "Start-Process '%~f0' -Verb RunAs"
-    exit /b
-)
-
-cd /d "{app_dir}"
-
-timeout /t 3 /nobreak >nul
-
-taskkill /f /im "{exe_name}" 2>nul
-timeout /t 1 /nobreak >nul
-
-:: robocopy /E: copy all files, overwrite same-named ones, keep destination-only files
-robocopy "{temp_dir}" "{app_dir}" /E /IS /IT /R:2 /W:1 >nul
-
-:: robocopy exit code >= 8 means copy failed; keep window open so the user notices
-IF %ERRORLEVEL% GEQ 8 (
-    echo [MiniTools] Update failed: unable to replace application files.
-    echo Please download the latest MiniTools.zip manually and reinstall.
-    pause
-    exit /b 1
-)
-
-set "PATH=%PATH%;C:\\Windows\\System32;C:\\Windows\\SysWOW64"
-set "TEMP={os.environ.get('TEMP', '')}"
-set "TMP={os.environ.get('TMP', '')}"
-
-start "" /D "{app_dir}" "{exe_name}"
-
-:: Clean up temporary extract directory and this script
-rmdir /s /q "{temp_dir}" 2>nul
-
-del "%~f0"
-""")
+                f.write(content)
+            logger.info(f"Updater script written: {updater_script} (staged exe size={new_exe_size})")
             return updater_script
         except Exception as e:
             logger.error(f"Error preparing updater script: {e}")
@@ -424,7 +556,9 @@ del "%~f0"
             env['PATH'] = env.get('PATH', '') + r';C:\Windows\System32;C:\Windows\SysWOW64'
             env['TEMP'] = os.environ.get('TEMP', '')
             env['TMP'] = os.environ.get('TMP', '')
-            subprocess.Popen(updater_script, shell=True, env=env)
+            # GUI 进程没有控制台，脚本里的控制台工具不能依赖 stdin
+            subprocess.Popen(updater_script, shell=True, env=env,
+                             stdin=subprocess.DEVNULL)
             return True, "Updater started successfully."
         except Exception as e:
             error = f"Error running updater: {e}"

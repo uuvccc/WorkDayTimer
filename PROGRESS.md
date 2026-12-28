@@ -2,12 +2,29 @@
 
 ## 当前状态
 
-**最新完成**：增量更新——manifest 比对 + 逐文件 .gz 下载，典型更新下载量 22.8MB → ~4.5MB，失败自动回退全量包（2026-10）
+**最新完成**：修复更新后应用不再启动——updater.bat 停用 `timeout`（GUI 启动时无 stdin 会立即失败）、失败分支不再裸退出而是回滚并拉起应用（2026-12）
 
 ---
 
 ## 变更日志
 
+### 2026-12 — 修复「自动更新后应用不启动」
+
+**现象**：删除部分本地 `ascii_animations/*.json` 后触发自动更新，更新结束后 MiniTools 没有任何进程/窗口，需要手动重新安装。
+
+**根因**：
+- 旧 `updater.bat` 用 `timeout /t 3` 等待旧进程退出，但脚本由 GUI 进程通过 `subprocess` 启动，没有 stdin，`timeout` 会立刻报 `ERROR: Input redirection is not supported` 退出 → 实际没有等待，`robocopy` 与仍在运行的 exe 抢文件锁的概率大增
+- `robocopy` 失败（返回 >= 8）时脚本只打印错误并 `pause`/`exit`，**不再拉起应用**；同时脚本每次无条件 `NET SESSION` 提权，用户点掉 UAC 时旧进程已结束、新进程没人启动 → 表现为「更新后应用彻底不启动」
+- 顺带确认：本地缺失的动画文件在增量更新中会被正常补回（`_select_files_to_fetch` 判定为缺失 → 下载），删除 json 本身不会导致更新失败
+
+**改动**：
+- `app/services/update_service.py` — `prepare_updater_script()` 重写为模板 `_UPDATER_TEMPLATE`，行为改为：目录不可写才提权 → 轮询等待旧进程退出（最多 ~10s）后 `taskkill` → 备份将被覆盖的文件 → `robocopy` 复制 → 校验 exe 大小 → 拉起应用并轮询确认存活；启动失败自动回滚备份并重启旧版本；所有分支都写 `update.log`，且不再有 `pause` 裸退出路径
+- `app/services/update_service.py` — 脚本内延时改用 `ping -n`（`timeout` 在无 stdin 环境不可用），自删除改为 `(goto) 2>nul & del "%~f0"` 避免 "The batch file cannot be found."
+- `app/services/update_service.py` — `run_updater()` 以 `stdin=subprocess.DEVNULL` 启动脚本
+- `tests/test_update_service.py` — 更新脚本断言，新增「失败也要拉起应用」「只在不可写时提权」两个用例
+- `AGENTS.md` — 更新机制章节补充新的安装流程与两条禁止事项
+
+**验证**：140 个单测通过，flake8 无错误；用沙箱目录端到端跑生成的 bat 三种场景（正常更新 / 新 exe 启动失败回滚 / 旧进程仍在运行）全部通过。
 ### 2026-10 — 增量更新（manifest 方案）
 
 **背景**：standalone 产物每次更新都要下载完整 22.8MB zip，而实际变化通常只有 `MiniTools.exe`（压缩后 4.46MB）和少数资源文件。
