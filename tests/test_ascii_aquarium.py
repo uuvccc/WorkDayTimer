@@ -96,10 +96,70 @@ class TestAquariumSettings(unittest.TestCase):
         self.assertEqual(scene["frames"], [])
         self.assertGreater(scene["fps"], 0)
         self.assertRegex(scene["color"], r"^#[0-9A-Fa-f]{6}$")
+        # 富文本渲染才能让每条鱼用上各自的随机颜色
+        self.assertTrue(scene["rainbow"])
 
-    def test_fish_count_scales_with_width(self):
-        self.assertGreaterEqual(len(ascii_aquarium.FishTank(8, 6).fish), 3)
-        self.assertLessEqual(len(ascii_aquarium.FishTank(200, 20).fish), 5)
+    def test_fish_colors_are_random(self):
+        """每条鱼颜色随机取自调色板，一缸里不会全是同一种颜色。"""
+        colors = set()
+        for _ in range(20):
+            tank = ascii_aquarium.FishTank(60, 20)
+            colors.update(fish.color for fish in tank.fish)
+            for fish in tank.fish:
+                self.assertIn(fish.color, ascii_aquarium.FISH_COLORS)
+        self.assertGreater(len(colors), 1)
+
+    def test_no_duplicate_colors_in_one_tank(self):
+        """一缸里颜色不重复（鱼数不超过调色板时），鱼群看起来才多彩。"""
+        for _ in range(20):
+            tank = ascii_aquarium.FishTank(40, 12, fish_count=4)
+            colors = [fish.color for fish in tank.fish]
+            self.assertEqual(len(colors), len(set(colors)))
+
+    def test_row_colors_follow_fish_rows(self):
+        """行色与鱼所在行一一对应，空行用默认色，长度等于网格高度。"""
+        tank = ascii_aquarium.FishTank(40, 12, fish_count=4)
+        for _ in range(20):
+            tank.step(0.1)
+            colors = tank.row_colors()
+            self.assertEqual(len(colors), tank.height)
+            for fish in tank.fish:
+                self.assertEqual(colors[fish.row], fish.color)
+            empty_rows = set(range(tank.height)) - {f.row for f in tank.fish}
+            for row in empty_rows:
+                self.assertEqual(colors[row], ascii_aquarium.SCENE_COLOR)
+
+    def test_fish_count_is_random_within_range(self):
+        """鱼数在区间内随机：每次进鱼缸数量不一样，且始终落在 [MIN, MAX]。"""
+        counts = {len(ascii_aquarium.FishTank(60, 20).fish) for _ in range(40)}
+        self.assertGreater(len(counts), 1)
+        self.assertGreaterEqual(min(counts), ascii_aquarium.FISH_COUNT_MIN)
+        self.assertLessEqual(max(counts), ascii_aquarium.FISH_COUNT_MAX)
+
+    def test_fish_count_capped_by_rows(self):
+        """一鱼一行：行数不够时鱼数被行数压住。"""
+        self.assertLessEqual(len(ascii_aquarium.FishTank(60, 2).fish), 2)
+
+    def test_species_and_size_are_random(self):
+        """鱼种随机，体型（形状长度）也跟着不同。"""
+        texts, lengths = set(), set()
+        for _ in range(40):
+            tank = ascii_aquarium.FishTank(60, 20)
+            texts.update(fish.text for fish in tank.fish)
+            lengths.update(fish.length for fish in tank.fish)
+        self.assertGreater(len(texts), len(ascii_aquarium.FISH_SPECIES) // 2)
+        self.assertGreater(len(lengths), 1)
+
+    def test_species_variants_have_equal_length(self):
+        """同一鱼种左右形状长度必须相同，否则掉头时鱼身会突然缩水。"""
+        for left, right in ascii_aquarium.FISH_SPECIES:
+            self.assertEqual(len(left), len(right), f"{left} / {right}")
+
+    def test_species_fit_narrow_tank(self):
+        """窄鱼缸只放得下的鱼种，避免大鱼撑满整行。"""
+        tank = ascii_aquarium.FishTank(5, 5)
+        for fish in tank.fish:
+            self.assertLessEqual(fish.length, tank.width)
 
 
 if __name__ == '__main__':

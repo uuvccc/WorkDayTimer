@@ -31,6 +31,9 @@ INPUT_FEEDBACK_EVENT_TYPE = QEvent.registerEventType()
 # 手动检查更新结果事件（后台检查线程 → GUI 线程投递）
 MANUAL_UPDATE_CHECK_EVENT_TYPE = QEvent.registerEventType()
 
+# 下班前多少分钟开始显示秒数倒计时文本（刻度格始终显示，文本只是补充）
+COUNTDOWN_TEXT_MINUTES = 5
+
 
 class InputFeedbackEvent(QEvent):
     """携带按键气泡文本（已渲染成键帽 ASCII）的自定义事件。"""
@@ -51,11 +54,11 @@ class ManualUpdateCheckEvent(QEvent):
 
 
 class WorkProgressGrid(QWidget):
-    """工作时长刻度格：12 格按当日进度逐格点亮。
+    """工作时长刻度格：12 格按当日进度连续填充。
 
-    纯图形指示取代原先的 "⏳ 剩余秒数" 文本：格子总数固定，一眼就能看出
-    今天走完了几格、还剩几格，也不会因为数字位数变化导致标签左右抖动。
-    最后 10 分钟已点亮的格转橙红，配合 sleepy 动画提示快下班。
+    格子总数固定，一眼就能看出今天走完了几格、还剩几格，也不会因为数字
+    位数变化导致标签左右抖动。当前这一格按进度从左往右渐变填充，避免整格
+    黑白跳变；最后 10 分钟已点亮的格转橙红，配合 sleepy 动画提示快下班。
     """
 
     COLUMNS = 6            # 每行 6 格
@@ -72,7 +75,8 @@ class WorkProgressGrid(QWidget):
         super().__init__(parent)
         # 不拦截鼠标：点击穿透到主窗口，拖动窗口与右键菜单行为保持不变
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._filled = 0
+        self._full_cells = 0
+        self._partial_px = 0
         self._urgent = False
         rows = (self.CELL_COUNT + self.COLUMNS - 1) // self.COLUMNS
         width = self.COLUMNS * self.CELL_SIZE + (self.COLUMNS - 1) * self.GAP
@@ -80,12 +84,18 @@ class WorkProgressGrid(QWidget):
         self.setFixedSize(width, height)
 
     def set_state(self, progress, urgent=False):
-        """progress 为 0-100 的完成百分比；格子数或紧急态未变时不重绘。"""
-        filled = int(progress / 100 * self.CELL_COUNT)
-        filled = max(0, min(self.CELL_COUNT, filled))
-        if filled == self._filled and urgent == self._urgent:
+        """progress 为 0-100 的完成百分比。
+
+        整格数或当前格填充宽度（按像素）没变化时不重绘，100ms 刷新也不会造成重绘风暴。
+        """
+        cells = max(0.0, min(float(self.CELL_COUNT), progress / 100 * self.CELL_COUNT))
+        full_cells = int(cells)
+        partial_px = int(round((cells - full_cells) * self.CELL_SIZE))
+        if (full_cells == self._full_cells and partial_px == self._partial_px
+                and urgent == self._urgent):
             return
-        self._filled = filled
+        self._full_cells = full_cells
+        self._partial_px = partial_px
         self._urgent = urgent
         self.update()
 
@@ -96,9 +106,14 @@ class WorkProgressGrid(QWidget):
             row, column = divmod(index, self.COLUMNS)
             x = column * (self.CELL_SIZE + self.GAP)
             y = row * (self.CELL_SIZE + self.GAP)
-            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE,
-                             filled_color if index < self._filled else self.EMPTY_COLOR)
+            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, self.EMPTY_COLOR)
+            if index < self._full_cells:
+                painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, filled_color)
+            elif index == self._full_cells and self._partial_px > 0:
+                # 当前这一格按进度从左往右填，保留格内的连续过渡
+                painter.fillRect(x, y, self._partial_px, self.CELL_SIZE, filled_color)
         painter.end()
+
 
 
 class _DragFilter(QObject):
@@ -412,17 +427,20 @@ class MainWindow(QWidget):
         )
 
     def update_timer_display(self):
-        self._update_work_progress()
+        remaining_seconds = self._update_work_progress()
 
         custom_timer_seconds = 0
         if hasattr(self, 'custom_timer') and self.custom_timer and self.custom_timer.isActive():
             custom_timer_seconds = self.custom_timer.remainingTime() / 1000.0
 
-        # 下班倒计时改用刻度格表示，文本只保留自定义计时器的剩余时间
-        display_text = ''
+        # 下班倒计时平时只看刻度格；最后 5 分钟额外补上秒数，和改动前一致
+        parts = []
+        if remaining_seconds is not None and 0 < remaining_seconds <= COUNTDOWN_TEXT_MINUTES * 60:
+            parts.append('⏳ {:.0f}s'.format(remaining_seconds))
         if custom_timer_seconds > 0:
             minutes, seconds = divmod(int(custom_timer_seconds), 60)
-            display_text = '⏱ {}:{:02d}'.format(minutes, seconds)
+            parts.append('⏱ {}:{:02d}'.format(minutes, seconds))
+        display_text = '  '.join(parts)
         if display_text != self.time_label.text():
             self.time_label.setText(display_text)
             self.time_label.adjustSize()
@@ -449,18 +467,20 @@ class MainWindow(QWidget):
 
         原先的秒数取自 reminder_timer，一旦关闭「下班提醒」该定时器不存在，
         显示就永远停在 0；这里改用 work_start_time / timer_expiry 自己算。
+        返回距离下班还剩的秒数，时间点未知时返回 None。
         """
         if self.work_start_time is None or self.timer_expiry is None:
-            return
+            return None
         now = datetime.datetime.now()
         total_seconds = (self.timer_expiry - self.work_start_time).total_seconds()
         if total_seconds <= 0:
-            return
+            return None
         progress = (now - self.work_start_time).total_seconds() / total_seconds * 100
         progress = max(0.0, min(100.0, progress))
         remaining_seconds = (self.timer_expiry - now).total_seconds()
         urgent = 0 < remaining_seconds <= WorkProgressGrid.URGENT_MINUTES * 60
         self.progress_grid.set_state(progress, urgent)
+        return remaining_seconds
 
     # ── ASCII 动画播放器 ───────────────────────────────────
 
@@ -517,14 +537,17 @@ class MainWindow(QWidget):
         if scene is None:
             return
         tank = scene.get("_tank")
+        row_colors = None
         if tank is None:
             self._frame_index = (self._frame_index + 1) % len(scene["frames"])
             frame = None
         else:
-            # 鱼缸：没有固定帧序列，每帧按鱼的当前状态现算
+            # 鱼缸：没有固定帧序列，每帧按鱼的当前状态现算；
+            # 每条鱼颜色不同，按行着色（一鱼一行）
             frame = tank.next_frame()
+            row_colors = tank.row_colors()
         self.ascii_label.setText(
-            ascii_art.render_frame(scene, self._frame_index, frame))
+            ascii_art.render_frame(scene, self._frame_index, frame, row_colors))
 
     def _scene_of(self, name):
         """按场景名取场景字典：鱼缸是动态场景，其余来自 ascii_art.SCENES。"""
