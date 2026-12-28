@@ -66,8 +66,8 @@ class WorkProgressIndicator(QWidget):
     """
 
     STYLES = ('grid', 'coffee', 'candle', 'plant', 'hourglass', 'stairs')
-    WIDTH = 78
-    HEIGHT = 44
+    WIDTH = 112
+    HEIGHT = 62
     UNIT_COUNT = 12       # 一整天切成 12 个可数单位
     URGENT_MINUTES = 10
     ANIMATION_INTERVAL_MS = 200
@@ -159,6 +159,7 @@ class WorkProgressIndicator(QWidget):
 
         单位是 (x, y, width, height, shape) 五元组，坐标是单位的完整外框；
         部分填充时按比例从底部裁高，保证"正在走的那一格"依然连续变化。
+        所有坐标按画框实际尺寸摆，单位放大到正常缩放下也数得清。
         """
         def stacked(x, width, bottom, height, gap, count):
             return [(x, bottom - (index + 1) * height - index * gap, width, height, 'rect')
@@ -167,7 +168,7 @@ class WorkProgressIndicator(QWidget):
         slots = {'grid': [], 'coffee': [], 'candle': [],
                  'plant': [], 'hourglass': [], 'stairs': []}
 
-        cell, gap, columns = 10, 3, 6
+        cell, gap, columns = 15, 4, 6
         left = (self.WIDTH - (columns * cell + (columns - 1) * gap)) // 2
         top = (self.HEIGHT - (2 * cell + gap)) // 2
         for index in range(self.UNIT_COUNT):
@@ -176,24 +177,24 @@ class WorkProgressIndicator(QWidget):
                                   cell, cell, 'rect'))
 
         # 咖啡杯里的 12 层咖啡：自下而上堆
-        slots['coffee'] = stacked(28, 22, 40, 2, 1, self.UNIT_COUNT)
+        slots['coffee'] = stacked(39, 34, 56, 3, 1, self.UNIT_COUNT)
         # 蜡烛的 12 段烛身
-        slots['candle'] = stacked(34, 10, 40, 2, 1, self.UNIT_COUNT)
+        slots['candle'] = stacked(49, 14, 56, 3, 1, self.UNIT_COUNT)
 
         # 植物：茎上 12 片叶子左右交替
         for index in range(self.UNIT_COUNT):
             side = -1 if index % 2 == 0 else 1
-            slots['plant'].append((39 + side * 6 - 4, 36 - index * 2.7, 8, 3, 'ellipse'))
+            slots['plant'].append((56 + side * 8.5 - 5.5, 50 - index * 3.9, 11, 4, 'ellipse'))
 
         # 沙漏：先积满下半瓶 6 格，再往上半瓶 6 格走
-        for index, width in enumerate((20, 17, 14, 11, 8, 5)):
-            slots['hourglass'].append((39 - width / 2, 38 - index * 2.8, width, 2, 'rect'))
-        for index, width in enumerate((5, 8, 11, 14, 17, 20)):
-            slots['hourglass'].append((39 - width / 2, 18 - index * 2.8, width, 2, 'rect'))
+        for index, width in enumerate((28, 23, 18, 13, 8, 4)):
+            slots['hourglass'].append((56 - width / 2, 54 - index * 4, width, 3, 'rect'))
+        for index, width in enumerate((4, 8, 13, 18, 23, 28)):
+            slots['hourglass'].append((56 - width / 2, 28 - index * 4, width, 3, 'rect'))
 
         # 台阶：12 级石阶自左下向右上
         for index in range(self.UNIT_COUNT):
-            slots['stairs'].append((8 + index * 5.4, 38 - index * 2.6, 4, 3, 'rect'))
+            slots['stairs'].append((10 + index * 7.8, 54 - index * 4, 7, 5, 'rect'))
         return slots
 
     def _draw_units(self, painter, color, slots):
@@ -225,37 +226,37 @@ class WorkProgressIndicator(QWidget):
         """咖啡杯：杯里 12 层咖啡，亮起几层就是走了几个小时段。"""
         # 杯身（上宽下窄）与把手
         self._stroke(painter, self.OUTLINE_COLOR,
-                     [(24, 6), (25, 36), (27, 42), (51, 42), (53, 36), (54, 6)], 1.4)
-        painter.setPen(QPen(self.OUTLINE_COLOR, 1.4, Qt.SolidLine, Qt.RoundCap))
+                     [(34, 8), (36, 50), (39, 58), (73, 58), (76, 50), (78, 8)], 1.6)
+        painter.setPen(QPen(self.OUTLINE_COLOR, 1.6, Qt.SolidLine, Qt.RoundCap))
         painter.setBrush(Qt.NoBrush)
-        painter.drawArc(QRectF(53, 14, 9, 12), -70 * 16, 140 * 16)
+        painter.drawArc(QRectF(77, 22, 13, 18), -70 * 16, 140 * 16)
         self._draw_units(painter, color, self._slots['coffee'])
 
     def _paint_candle(self, painter, color):
         """蜡烛：12 段烛身自下而上点亮，火苗烧在已点亮段的顶端。"""
-        self._stroke(painter, self.OUTLINE_COLOR, [(28, 42), (50, 42)], 1.6)
+        self._stroke(painter, self.OUTLINE_COLOR, [(40, 60), (72, 60)], 1.8)
         self._draw_units(painter, color, self._slots['candle'])
         if self._progress > 0:
-            wax_top = 40 - int(self._progress / 100 * self.UNIT_COUNT) * 3
-            flicker = math.sin(self._phase * 0.5) * 0.5
+            wax_top = 56 - int(self._progress / 100 * self.UNIT_COUNT) * 4
+            flicker = math.sin(self._phase * 0.5) * 0.8
             self._fill_ellipse(painter, self.FLAME_COLOR,
-                               39, max(3.0, wax_top - 3), 2.4, 3.4 + flicker)
+                               56, max(4.0, wax_top - 4), 3.2, 4.6 + flicker)
 
     def _paint_plant(self, painter, color):
         """植物：茎上 12 片叶子左右交替张开，长满后开花。"""
-        self._fill_shape(painter, self.EMPTY_COLOR, [(30, 38), (48, 38), (45, 44), (33, 44)])
-        self._stroke(painter, self.OUTLINE_COLOR, [(39, 38), (39, 6)], 1.2)
+        self._fill_shape(painter, self.EMPTY_COLOR, [(42, 52), (70, 52), (65, 62), (47, 62)])
+        self._stroke(painter, self.OUTLINE_COLOR, [(56, 52), (56, 6)], 1.4)
         self._draw_units(painter, color, self._slots['plant'])
         if self._progress >= 95:
-            self._fill_ellipse(painter, self.FLAME_COLOR, 39, 4.5, 2.4, 2.4)
+            self._fill_ellipse(painter, self.FLAME_COLOR, 56, 5.5, 3.4, 3.4)
 
     def _paint_hourglass(self, painter, color):
         """沙漏：玻璃里 12 层沙，先积下半瓶再往上瓶走。"""
-        self._stroke(painter, self.OUTLINE_COLOR, [(26, 2), (52, 2)], 1.6)
-        self._stroke(painter, self.OUTLINE_COLOR, [(26, 42), (52, 42)], 1.6)
+        self._stroke(painter, self.OUTLINE_COLOR, [(38, 4), (74, 4)], 1.8)
+        self._stroke(painter, self.OUTLINE_COLOR, [(38, 58), (74, 58)], 1.8)
         # 上下两个三角分别画，避免一条折线在颈部连成 Z 字
-        self._stroke(painter, self.OUTLINE_COLOR, [(27, 4), (51, 4), (39, 22), (27, 4)], 1.2)
-        self._stroke(painter, self.OUTLINE_COLOR, [(27, 40), (51, 40), (39, 22), (27, 40)], 1.2)
+        self._stroke(painter, self.OUTLINE_COLOR, [(39, 6), (73, 6), (56, 31), (39, 6)], 1.4)
+        self._stroke(painter, self.OUTLINE_COLOR, [(39, 56), (73, 56), (56, 31), (39, 56)], 1.4)
         self._draw_units(painter, color, self._slots['hourglass'])
 
     def _paint_stairs(self, painter, color):
