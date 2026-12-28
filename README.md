@@ -12,7 +12,7 @@ MiniTools is a Windows desktop-pet style workday tracker. It starts counting aut
 - **Timed reminders** — check-in at startup, work-log submission before the day ends, and check-out when the workday is over.
 - **Flexible / fixed work modes** — configurable daily work hours, or a fixed start time with an optional one-click shutdown at the end of the day.
 - **Custom countdown timer** — pick 1–240 minutes and get a reminder when it expires.
-- **Desktop pet** — 200×200 frameless, always-on-top, semi-transparent window with rotating timer images and 49 built-in ASCII animations.
+- **Desktop pet** — 200×200 frameless, always-on-top, semi-transparent window with rotating timer images and 25 built-in ASCII animations.
 - **Custom ASCII animations** — drop `.json` / `.txt` / `.ascii` files into the `ascii_animations/` folder next to the executable and reload them from the tray menu. See [ascii_animations/README.md](ascii_animations/README.md).
 - **Live input feedback** — pressed keys and mouse buttons appear as a small bubble above the pet (can be disabled in settings).
 - **System tray integration** — show the window, open the custom timer, manage animations, open settings, check for updates, or quit.

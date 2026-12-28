@@ -193,14 +193,13 @@ class TestRenderFrame(unittest.TestCase):
     """渲染输出格式：单色纯文本 vs rainbow 富文本。"""
 
     def test_plain_scene_returns_plain_text(self):
-        scene = ascii_art.SCENES['cat']
+        scene = ascii_art.SCENES['tree']
         out = ascii_art.render_frame(scene, 0)
         self.assertNotIn('<span', out)
         self.assertNotIn('<br>', out)
         self.assertIn('\n', out)
-        # 2x 网格后猫脸变成 `(  o   o  )`（原来是 `( o.o )`）
-        # 注意：输出里的空格已替换为 NBSP
-        self.assertIn('  o   o  '.replace(' ', ascii_art.NBSP), out)
+        # 单色场景按纯文本输出，空格全部替换为 NBSP
+        self.assertIn(',@@@@@,'.replace(' ', ascii_art.NBSP), out)
 
     def test_rainbow_scene_uses_spans(self):
         scene = ascii_art.SCENES['clock']
