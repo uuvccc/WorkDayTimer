@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from PyQt5.QtWidgets import QApplication, QPushButton
 
 from app.ui.dialogs.common import LightDialog
@@ -7,7 +7,10 @@ from app.ui.dialogs.reminder_dialog import ReminderDialog
 
 
 class TestShowCheckout(unittest.TestCase):
-    """测试 ReminderDialog.show_checkout 对话框（浅色非模态版）"""
+    """测试 ReminderDialog.show_checkout 对话框（浅色非模态版）
+
+    关机按钮已移到宠物动画上的动作栏，弹窗本身不再提供 Shutdown。
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -39,50 +42,32 @@ class TestShowCheckout(unittest.TestCase):
 
     def test_flexible_shows_reminder_text(self):
         """弹性模式：显示打卡/关空调/写日志 提醒"""
-        dialog = self._show_and_get_dialog(is_flexible=True, shutdown_callback=None)
+        dialog = self._show_and_get_dialog(is_flexible=True)
         self.assertIn("Clock out", dialog._detail_label.text())
         self.assertIn("Turn off AC", dialog._detail_label.text())
-
-    def test_flexible_no_shutdown_button(self):
-        """弹性模式：不应有 Shutdown 按钮"""
-        dialog = self._show_and_get_dialog(is_flexible=True, shutdown_callback=MagicMock())
-        self.assertNotIn("Shutdown", self._button_texts(dialog))
 
     # ── 固定模式 ────────────────────────────────────────────
 
     def test_non_flexible_shows_shutdown_text(self):
         """固定模式：显示 'Need to shutdown'"""
-        dialog = self._show_and_get_dialog(is_flexible=False, shutdown_callback=MagicMock())
+        dialog = self._show_and_get_dialog(is_flexible=False)
         self.assertIn("Need to shutdown", dialog._detail_label.text())
 
-    def test_non_flexible_has_shutdown_button(self):
-        """固定模式 + callback：应有 Shutdown 按钮"""
-        dialog = self._show_and_get_dialog(is_flexible=False, shutdown_callback=MagicMock())
-        self.assertIsNotNone(self._find_button(dialog, "Shutdown"),
-                             "Non-flexible with callback should add Shutdown button")
+    # ── 关机按钮已移出弹窗 ──────────────────────────────────
 
-    def test_shutdown_button_triggers_callback(self):
-        """Shutdown 按钮点击应触发 callback"""
-        mock_cb = MagicMock()
-        dialog = self._show_and_get_dialog(is_flexible=False, shutdown_callback=mock_cb)
-        shutdown_btn = self._find_button(dialog, "Shutdown")
-        self.assertIsNotNone(shutdown_btn)
-        shutdown_btn.clicked.emit()
-        mock_cb.assert_called_once()
-
-    def test_non_flexible_no_callback_no_shutdown(self):
-        """固定模式无 callback：不应加 Shutdown 按钮"""
-        dialog = self._show_and_get_dialog(is_flexible=False, shutdown_callback=None)
-        self.assertNotIn("Shutdown", self._button_texts(dialog))
+    def test_no_shutdown_button_in_any_mode(self):
+        """弹性/固定模式都不再有 Shutdown 按钮（改由宠物动画上的动作栏提供）"""
+        for is_flexible in (True, False):
+            dialog = self._show_and_get_dialog(is_flexible=is_flexible)
+            self.assertNotIn("Shutdown", self._button_texts(dialog))
 
     # ── Ignore 按钮 ────────────────────────────────────────
 
     def test_ignore_button_always_present(self):
         """弹性/固定模式都应有 Ignore 按钮"""
-        dialog = self._show_and_get_dialog(is_flexible=True, shutdown_callback=MagicMock())
-        self.assertIsNotNone(self._find_button(dialog, "Ignore"))
-        dialog = self._show_and_get_dialog(is_flexible=False, shutdown_callback=MagicMock())
-        self.assertIsNotNone(self._find_button(dialog, "Ignore"))
+        for is_flexible in (True, False):
+            dialog = self._show_and_get_dialog(is_flexible=is_flexible)
+            self.assertIsNotNone(self._find_button(dialog, "Ignore"))
 
     # ── 窗口属性 ────────────────────────────────────────────
 

@@ -3,7 +3,10 @@ import random
 import datetime
 from PyQt5.QtCore import Qt, QTimer, QEvent, QObject
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter
-from PyQt5.QtWidgets import QWidget, QLabel, QMessageBox, QApplication, QSystemTrayIcon, QVBoxLayout
+from PyQt5.QtWidgets import (
+    QWidget, QLabel, QMessageBox, QApplication, QSystemTrayIcon,
+    QVBoxLayout, QHBoxLayout, QPushButton,
+)
 
 from app.config.constants import (
     ICON_FILE, IMAGE_DIRECTORY, WINDOW_SIZE_WIDTH, WINDOW_SIZE_HEIGHT
@@ -58,7 +61,7 @@ class WorkProgressGrid(QWidget):
 
     格子总数固定，一眼就能看出今天走完了几格、还剩几格，也不会因为数字
     位数变化导致标签左右抖动。当前这一格按进度从左往右渐变填充，避免整格
-    黑白跳变；最后 10 分钟已点亮的格转橙红，配合 sleepy 动画提示快下班。
+    黑白跳变；最后 10 分钟已点亮的格转橙红，提示快下班。
     """
 
     COLUMNS = 6            # 每行 6 格
@@ -67,9 +70,10 @@ class WorkProgressGrid(QWidget):
     GAP = 3
     URGENT_MINUTES = 10
 
-    FILLED_COLOR = QColor(0, 0, 0, 210)
-    EMPTY_COLOR = QColor(0, 0, 0, 55)
-    URGENT_COLOR = QColor(232, 70, 58, 230)
+    # 柔和的灰蓝：纯黑在浅色桌面上太重，压过宠物本身
+    FILLED_COLOR = QColor(122, 128, 138, 205)
+    EMPTY_COLOR = QColor(122, 128, 138, 60)
+    URGENT_COLOR = QColor(226, 116, 100, 220)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -218,6 +222,21 @@ class MainWindow(QWidget):
         self._drag_filter = _DragFilter(self)
         for _label in (self.countdown_label, self.ascii_label, self.time_label, self.filename_label):
             _label.installEventFilter(self._drag_filter)
+
+        # 提醒动作按钮栏：上下班提醒时浮在宠物动画底部（不进布局，避免挤压动画）。
+        # 下班弹窗不再提供关机按钮，动作统一放这里。
+        self._pet_action_bar = QWidget(self)
+        pet_bar_layout = QHBoxLayout(self._pet_action_bar)
+        pet_bar_layout.setContentsMargins(0, 0, 0, 0)
+        pet_bar_layout.setSpacing(4)
+        self._pet_confirm_btn = self._make_pet_action_button(
+            "确认已打卡", self._on_pet_confirm_checked_in)
+        self._pet_shutdown_btn = self._make_pet_action_button(
+            "关机", self._on_pet_shutdown)
+        pet_bar_layout.addWidget(self._pet_confirm_btn)
+        pet_bar_layout.addWidget(self._pet_shutdown_btn)
+        self._pet_action_bar.hide()
+        self._active_reminder_dialog = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 4)
@@ -455,7 +474,7 @@ class MainWindow(QWidget):
             self._last_mode_roll = now
             self._roll_mode()
 
-        # 按应用状态刷新 ASCII 场景（待机 / 自定义计时→时钟 / 快下班→犯困）
+        # 按应用状态刷新 ASCII 场景（待机 / 自定义计时→时钟）
         self._refresh_ascii_scene()
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
@@ -491,7 +510,6 @@ class MainWindow(QWidget):
             random.choice(ascii_art.IDLE_SCENES) if ascii_art.IDLE_SCENES else None)
         self._scene_name = None
         self._frame_index = 0
-        self._celebrating = False
 
         # 鱼缸（动态场景）：抽中后接管显示到 _aquarium_until 为止
         self._aquarium_until = None
@@ -524,7 +542,7 @@ class MainWindow(QWidget):
         if self._scene_of(self._scene_name) is None:
             self._scene_name = None
         # 正停在待机场景上时换一个新场景，让重载效果立刻可见；
-        # 时钟/庆祝/提醒场景保持不动，避免打断正在进行的状态
+        # 时钟/鱼缸场景保持不动，避免打断正在进行的状态
         if self._scene_name == self._idle_scene:
             self._idle_scene = random.choice(ascii_art.IDLE_SCENES)
         self._display_mode = 'ascii'
@@ -603,6 +621,9 @@ class MainWindow(QWidget):
             self.filename_label.hide()
             self._ascii_timer.stop()
             self._pick_random_image()
+        # 显示模式切换后宠物区域尺寸变了，按钮栏跟着重新贴合
+        if self._pet_action_bar.isVisible():
+            self._position_pet_action_bar()
 
     def _roll_mode(self):
         """每 60s 重新掷一次显示模式：小概率进鱼缸，否则一半图片 / 一半 ASCII。"""
@@ -687,33 +708,82 @@ class MainWindow(QWidget):
         self._set_scene(target)
 
     def _decide_scene(self):
-        # 鱼缸优先：抽中后 3 分钟内接管显示，压过时钟/庆祝/犯困
+        # 鱼缸优先：抽中后 3 分钟内接管显示
         if self._aquarium_active():
             return ascii_aquarium.AQUARIUM_SCENE_NAME
         custom = getattr(self, 'custom_timer', None)
         if custom is not None and custom.isActive():
             return 'clock'
-        if self._celebrating:
-            return 'celebrate'
-        rem = getattr(self, 'reminder_timer', None)
-        if rem is not None and rem.isActive() and rem.remainingTime() < 10 * 60 * 1000:
-            return 'sleepy'
         return self._idle_scene
 
-    def _celebrate_once(self):
-        """完工/倒计时结束：切到 ASCII 庆祝动画播几秒，再回待机。"""
-        self._celebrating = True
-        self._display_mode = 'ascii'
-        self._apply_mode()
-        self._refresh_ascii_scene()
-        QTimer.singleShot(4000, self._stop_celebrate)
+    # ── 提醒动作按钮栏（浮在宠物动画底部）───────────────
 
-    def _stop_celebrate(self):
-        self._celebrating = False
+    @staticmethod
+    def _make_pet_action_button(text, on_click):
+        btn = QPushButton(text)
+        btn.setCursor(Qt.PointingHandCursor)
+        # 不抢焦点：点按钮不会打断全局快捷键/输入反馈
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setStyleSheet(
+            "QPushButton { background: rgba(255,255,255,0.88); color: #222222;"
+            "  border: 1px solid #bbbbbb; border-radius: 3px;"
+            "  padding: 2px 6px; font-size: 9px; }"
+            "QPushButton:hover { background: #ffffff; }"
+            "QPushButton:pressed { background: #e4e4e4; }"
+        )
+        btn.clicked.connect(on_click)
+        return btn
+
+    def _position_pet_action_bar(self):
+        """把按钮栏居中贴到当前宠物显示区域（ASCII 动画或图片）的底部。"""
+        bar = self._pet_action_bar
+        # 提醒可能在窗口首次显示时立刻触发，先强制布局一次拿到真实几何
+        self.layout().activate()
+        bar.adjustSize()
+        anchor = self.ascii_label if self.ascii_label.isVisible() else self.countdown_label
+        x = anchor.x() + (anchor.width() - bar.width()) // 2
+        y = anchor.y() + anchor.height() - bar.height() - 2
+        bar.move(max(2, x), max(2, y))
+
+    def _show_pet_actions(self, allow_shutdown):
+        """显示按钮栏：上班提醒只有「确认已打卡」，下班提醒额外带「关机」。"""
+        self._pet_shutdown_btn.setVisible(allow_shutdown)
+        self._position_pet_action_bar()
+        self._pet_action_bar.show()
+        self._pet_action_bar.raise_()
+
+    def _hide_pet_actions(self):
+        self._pet_action_bar.hide()
+
+    def _begin_pet_actions(self, dialog, allow_shutdown):
+        """提醒弹出时挂上按钮；用户关掉弹窗后按钮栏自动收起。"""
+        self._active_reminder_dialog = dialog
+        self._show_pet_actions(allow_shutdown)
+        if dialog is not None:
+            dialog.finished.connect(
+                lambda *_: self._on_reminder_dialog_closed(dialog))
+
+    def _on_reminder_dialog_closed(self, dialog):
+        if self._active_reminder_dialog is dialog:
+            self._active_reminder_dialog = None
+            self._hide_pet_actions()
+
+    def _on_pet_confirm_checked_in(self):
+        logger.info("Check-in/check-out acknowledged from pet action bar")
+        dialog = self._active_reminder_dialog
+        self._hide_pet_actions()
+        if dialog is not None:
+            dialog.close()
+
+    def _on_pet_shutdown(self):
+        logger.warning("Shutdown requested from pet action bar")
+        self._hide_pet_actions()
+        self.shutdown_computer()
 
     def show_checkin_reminder(self):
         logger.info("Showing check-in reminder dialog")
-        ReminderDialog.show_checkin(self)
+        dialog = ReminderDialog.show_checkin(self)
+        self._begin_pet_actions(dialog, allow_shutdown=False)
 
     def show_job_record_warning(self):
         logger.info("Showing job record reminder dialog")
@@ -723,7 +793,8 @@ class MainWindow(QWidget):
         logger.info("Checkout reminder triggered!")
         is_flexible = config_manager.is_flexible
         logger.info(f"Checkout reminder: is_flexible={is_flexible}")
-        ReminderDialog.show_checkout(self, is_flexible, self.shutdown_computer)
+        dialog = ReminderDialog.show_checkout(self, is_flexible)
+        self._begin_pet_actions(dialog, allow_shutdown=True)
 
     def show_custom_timer_dialog(self):
         logger.debug("Opening custom timer dialog (non-modal)")
@@ -763,7 +834,6 @@ class MainWindow(QWidget):
         logger.info("Custom timer expired, showing reminder")
         message = getattr(self, 'custom_timer_message', '')
         ReminderDialog.show_custom_timer(self, message)
-        self._celebrate_once()
 
     def update_application(self):
         from PyQt5.QtWidgets import QDialog, QVBoxLayout, QLabel, QProgressBar, QPushButton

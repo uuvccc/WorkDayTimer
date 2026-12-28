@@ -71,10 +71,12 @@ class CheckoutDialog(LightDialog):
     """下班打卡提醒（非模态，替代原 QMessageBox 版）。
 
     - 弹性模式：打卡/关空调/写日志 提示
-    - 固定模式：显示 "Need to shutdown"；提供 Shutdown 按钮（仅当传入回调时）
+    - 固定模式：显示 "Need to shutdown"
+
+    「确认已打卡」「关机」按钮由主窗口浮在宠物动画上提供，弹窗只做文字提示。
     """
 
-    def __init__(self, parent=None, is_flexible=True, shutdown_callback=None):
+    def __init__(self, parent=None, is_flexible=True):
         super().__init__("下班提醒 · Check-out", parent)
         if is_flexible:
             self.add_hero(
@@ -88,13 +90,6 @@ class CheckoutDialog(LightDialog):
             self.add_hero("🚨", "到点下班啦！", "Need to shutdown")
         # Windows 约定：按钮靠右，安全操作（Ignore）在最右
         self.button_layout.addStretch()
-        if not is_flexible and shutdown_callback:
-            self.button_layout.addWidget(
-                self.make_button(
-                    "Shutdown",
-                    on_click=lambda: (shutdown_callback(), self.accept()),
-                )
-            )
         self.button_layout.addWidget(
             self.make_button("Ignore", on_click=self.accept)
         )
@@ -116,9 +111,9 @@ class ReminderDialog:
         return dialog
 
     @staticmethod
-    def show_checkout(parent=None, is_flexible=True, shutdown_callback=None):
-        logger.debug(f"Showing checkout reminder dialog: is_flexible={is_flexible}, has_shutdown_cb={shutdown_callback is not None}")
-        dialog = CheckoutDialog(parent, is_flexible, shutdown_callback)
+    def show_checkout(parent=None, is_flexible=True):
+        logger.debug(f"Showing checkout reminder dialog: is_flexible={is_flexible}")
+        dialog = CheckoutDialog(parent, is_flexible)
         dialog.show_centered()
         return dialog
 
