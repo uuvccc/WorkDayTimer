@@ -60,14 +60,15 @@ class ManualUpdateCheckEvent(QEvent):
 class WorkProgressIndicator(QWidget):
     """底部工作进度指示：多种纯图形样式，每小时随机换一种。
 
-    所有样式共用同一份进度（0-100），只是换成不同的隐喻：刻度格、咖啡液面、
-    蜡烛高度、植物长势、沙漏、台阶小人。整点随机切换样式，避免长期盯同一种
-    产生审美疲劳；进度颜色统一，最后 10 分钟转为橙红。
+    每种样式都把一整天切成 12 个可数的单位，只是把这些单位摆成不同的隐喻形状：
+    刻度格 / 咖啡层 / 蜡烛段 / 叶片 / 沙漏层 / 台阶。这样既有造型，又能一眼
+    数出总量和已走的格数。进度颜色统一，最后 10 分钟转为橙红。
     """
 
     STYLES = ('grid', 'coffee', 'candle', 'plant', 'hourglass', 'stairs')
     WIDTH = 78
-    HEIGHT = 40
+    HEIGHT = 44
+    UNIT_COUNT = 12       # 一整天切成 12 个可数单位
     URGENT_MINUTES = 10
     ANIMATION_INTERVAL_MS = 200
 
@@ -77,12 +78,6 @@ class WorkProgressIndicator(QWidget):
     OUTLINE_COLOR = QColor(122, 128, 138, 120)
     URGENT_COLOR = QColor(226, 116, 100, 220)
     FLAME_COLOR = QColor(226, 116, 100, 220)
-
-    # 刻度格样式参数
-    CELL_COLUMNS = 6
-    CELL_COUNT = 12
-    CELL_SIZE = 10
-    CELL_GAP = 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,6 +89,7 @@ class WorkProgressIndicator(QWidget):
         self._phase = 0
         self._style = random.choice(self.STYLES)
         self._hour_key = self._current_hour_key()
+        self._slots = self._build_slots()
         self._painters = {
             'grid': self._paint_grid,
             'coffee': self._paint_coffee,
@@ -158,111 +154,113 @@ class WorkProgressIndicator(QWidget):
         painter.setBrush(color)
         painter.drawEllipse(QRectF(cx - rx, cy - ry, rx * 2, ry * 2))
 
+    def _build_slots(self):
+        """预先算好每种样式的 12 个单位位置，绘制时只按进度决定填不填。
+
+        单位是 (x, y, width, height, shape) 五元组，坐标是单位的完整外框；
+        部分填充时按比例从底部裁高，保证"正在走的那一格"依然连续变化。
+        """
+        def stacked(x, width, bottom, height, gap, count):
+            return [(x, bottom - (index + 1) * height - index * gap, width, height, 'rect')
+                    for index in range(count)]
+
+        slots = {'grid': [], 'coffee': [], 'candle': [],
+                 'plant': [], 'hourglass': [], 'stairs': []}
+
+        cell, gap, columns = 10, 3, 6
+        left = (self.WIDTH - (columns * cell + (columns - 1) * gap)) // 2
+        top = (self.HEIGHT - (2 * cell + gap)) // 2
+        for index in range(self.UNIT_COUNT):
+            row, column = divmod(index, columns)
+            slots['grid'].append((left + column * (cell + gap), top + row * (cell + gap),
+                                  cell, cell, 'rect'))
+
+        # 咖啡杯里的 12 层咖啡：自下而上堆
+        slots['coffee'] = stacked(28, 22, 40, 2, 1, self.UNIT_COUNT)
+        # 蜡烛的 12 段烛身
+        slots['candle'] = stacked(34, 10, 40, 2, 1, self.UNIT_COUNT)
+
+        # 植物：茎上 12 片叶子左右交替
+        for index in range(self.UNIT_COUNT):
+            side = -1 if index % 2 == 0 else 1
+            slots['plant'].append((39 + side * 6 - 4, 36 - index * 2.7, 8, 3, 'ellipse'))
+
+        # 沙漏：先积满下半瓶 6 格，再往上半瓶 6 格走
+        for index, width in enumerate((20, 17, 14, 11, 8, 5)):
+            slots['hourglass'].append((39 - width / 2, 38 - index * 2.8, width, 2, 'rect'))
+        for index, width in enumerate((5, 8, 11, 14, 17, 20)):
+            slots['hourglass'].append((39 - width / 2, 18 - index * 2.8, width, 2, 'rect'))
+
+        # 台阶：12 级石阶自左下向右上
+        for index in range(self.UNIT_COUNT):
+            slots['stairs'].append((8 + index * 5.4, 38 - index * 2.6, 4, 3, 'rect'))
+        return slots
+
+    def _draw_units(self, painter, color, slots):
+        cells = self._progress / 100 * len(slots)
+        full = int(cells)
+        fraction = cells - full
+        for slot in slots:
+            self._draw_unit(painter, self.EMPTY_COLOR, slot, 1.0)
+        for index, slot in enumerate(slots):
+            if index < full:
+                self._draw_unit(painter, color, slot, 1.0)
+            elif index == full and fraction > 0.02:
+                self._draw_unit(painter, color, slot, fraction)
+
+    def _draw_unit(self, painter, color, slot, scale):
+        x, y, width, height, shape = slot
+        filled_height = height * scale
+        y = y + (height - filled_height)
+        if shape == 'ellipse':
+            self._fill_ellipse(painter, color, x + width / 2, y + filled_height / 2,
+                               width / 2, max(0.8, filled_height / 2))
+        else:
+            painter.fillRect(QRectF(x, y, width, filled_height), color)
+
     def _paint_grid(self, painter, color):
-        rows = (self.CELL_COUNT + self.CELL_COLUMNS - 1) // self.CELL_COLUMNS
-        grid_width = self.CELL_COLUMNS * self.CELL_SIZE + (self.CELL_COLUMNS - 1) * self.CELL_GAP
-        grid_height = rows * self.CELL_SIZE + (rows - 1) * self.CELL_GAP
-        left = (self.WIDTH - grid_width) // 2
-        top = (self.HEIGHT - grid_height) // 2
-        cells = self._progress / 100 * self.CELL_COUNT
-        full_cells = int(cells)
-        partial_px = int(round((cells - full_cells) * self.CELL_SIZE))
-        for index in range(self.CELL_COUNT):
-            row, column = divmod(index, self.CELL_COLUMNS)
-            x = left + column * (self.CELL_SIZE + self.CELL_GAP)
-            y = top + row * (self.CELL_SIZE + self.CELL_GAP)
-            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, self.EMPTY_COLOR)
-            if index < full_cells:
-                painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, color)
-            elif index == full_cells and partial_px > 0:
-                # 当前这一格按进度从左往右填，保留格内的连续过渡
-                painter.fillRect(x, y, partial_px, self.CELL_SIZE, color)
+        self._draw_units(painter, color, self._slots['grid'])
 
     def _paint_coffee(self, painter, color):
-        """咖啡液面：液面高度 = 剩余。"""
+        """咖啡杯：杯里 12 层咖啡，亮起几层就是走了几个小时段。"""
         # 杯身（上宽下窄）与把手
         self._stroke(painter, self.OUTLINE_COLOR,
-                     [(24, 15), (25, 30), (27, 34), (49, 34), (51, 30), (52, 15)], 1.4)
+                     [(24, 6), (25, 36), (27, 42), (51, 42), (53, 36), (54, 6)], 1.4)
         painter.setPen(QPen(self.OUTLINE_COLOR, 1.4, Qt.SolidLine, Qt.RoundCap))
         painter.setBrush(Qt.NoBrush)
-        painter.drawArc(QRectF(50, 18, 10, 11), -70 * 16, 140 * 16)
-
-        # 液面按剩余比例从杯底往上长
-        remaining = 1 - self._progress / 100
-        inner_bottom = 32
-        inner_height = 14
-        liquid_height = max(1.0, remaining * inner_height)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(color)
-        painter.drawRect(QRectF(27, inner_bottom - liquid_height, 22, liquid_height))
-
-        # 热气：随相位轻微上下浮动
-        steam_alpha = 70 + int(50 * math.sin(self._phase * 0.25))
-        steam_color = QColor(122, 128, 138, max(30, steam_alpha))
-        for index, x in enumerate((31, 39, 47)):
-            offset = math.sin(self._phase * 0.3 + index) * 1.2
-            self._stroke(painter, steam_color, [(x, 13 + offset), (x, 7 + offset)], 1.2)
+        painter.drawArc(QRectF(53, 14, 9, 12), -70 * 16, 140 * 16)
+        self._draw_units(painter, color, self._slots['coffee'])
 
     def _paint_candle(self, painter, color):
-        """蜡烛：烛身长度 = 剩余，火苗会轻微抖动。"""
-        base_y = 36
-        remaining = 1 - self._progress / 100
-        body_height = 6 + remaining * 22
-        body_top = base_y - body_height
-        self._stroke(painter, self.OUTLINE_COLOR, [(29, base_y), (49, base_y)], 1.4)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(color)
-        painter.drawRect(QRectF(34, body_top, 10, body_height))
-        self._stroke(painter, self.OUTLINE_COLOR, [(39, body_top), (39, body_top - 3)], 1.2)
-
-        flicker = math.sin(self._phase * 0.5)
-        self._fill_ellipse(painter, self.FLAME_COLOR,
-                           39, body_top - 7 + flicker * 0.6, 2.6, 4.4 + flicker * 0.5)
+        """蜡烛：12 段烛身自下而上点亮，火苗烧在已点亮段的顶端。"""
+        self._stroke(painter, self.OUTLINE_COLOR, [(28, 42), (50, 42)], 1.6)
+        self._draw_units(painter, color, self._slots['candle'])
+        if self._progress > 0:
+            wax_top = 40 - int(self._progress / 100 * self.UNIT_COUNT) * 3
+            flicker = math.sin(self._phase * 0.5) * 0.5
+            self._fill_ellipse(painter, self.FLAME_COLOR,
+                               39, max(3.0, wax_top - 3), 2.4, 3.4 + flicker)
 
     def _paint_plant(self, painter, color):
-        """植物：从土里长出来的高度 = 进度，末段开花。"""
-        self._fill_shape(painter, self.EMPTY_COLOR, [(32, 30), (46, 30), (44, 36), (34, 36)])
-        sway = math.sin(self._phase * 0.2) * 0.8
-        growth = self._progress / 100
-        stem_top_y = 30 - growth * 24
-        self._stroke(painter, color, [(39, 30), (39 + sway, stem_top_y)], 2.0)
-
-        if growth >= 0.35:
-            leaf_y = 30 - growth * 15
-            self._fill_ellipse(painter, color, 35 + sway, leaf_y, 3.6, 2.0)
-        if growth >= 0.65:
-            leaf_y = 30 - growth * 19
-            self._fill_ellipse(painter, color, 43 + sway, leaf_y, 3.6, 2.0)
-        if growth >= 0.85:
-            self._fill_ellipse(painter, self.FLAME_COLOR, 39 + sway, stem_top_y - 1.5, 2.4, 2.4)
+        """植物：茎上 12 片叶子左右交替张开，长满后开花。"""
+        self._fill_shape(painter, self.EMPTY_COLOR, [(30, 38), (48, 38), (45, 44), (33, 44)])
+        self._stroke(painter, self.OUTLINE_COLOR, [(39, 38), (39, 6)], 1.2)
+        self._draw_units(painter, color, self._slots['plant'])
+        if self._progress >= 95:
+            self._fill_ellipse(painter, self.FLAME_COLOR, 39, 4.5, 2.4, 2.4)
 
     def _paint_hourglass(self, painter, color):
-        """沙漏：上瓶沙量 = 剩余，下瓶沙量 = 已过。"""
-        self._stroke(painter, self.OUTLINE_COLOR, [(28, 5), (50, 5)], 1.6)
-        self._stroke(painter, self.OUTLINE_COLOR, [(28, 35), (50, 35)], 1.6)
+        """沙漏：玻璃里 12 层沙，先积下半瓶再往上瓶走。"""
+        self._stroke(painter, self.OUTLINE_COLOR, [(26, 2), (52, 2)], 1.6)
+        self._stroke(painter, self.OUTLINE_COLOR, [(26, 42), (52, 42)], 1.6)
         # 上下两个三角分别画，避免一条折线在颈部连成 Z 字
-        self._stroke(painter, self.OUTLINE_COLOR, [(28, 7), (50, 7), (39, 20), (28, 7)], 1.2)
-        self._stroke(painter, self.OUTLINE_COLOR, [(28, 33), (50, 33), (39, 20), (28, 33)], 1.2)
-
-        remaining = 1 - self._progress / 100
-        self._fill_shape(painter, color, [(28, 7), (50, 7), (39, 7 + 12 * remaining)])
-        self._fill_shape(painter, color,
-                         [(28, 33), (50, 33), (39, 33 - 12 * self._progress / 100)])
-
-        # 颈部落沙：三个点循环下落
-        for index in range(3):
-            y = 20 + ((self._phase * 0.6 + index * 4) % 12)
-            self._fill_ellipse(painter, color, 39, y, 0.9, 0.9)
+        self._stroke(painter, self.OUTLINE_COLOR, [(27, 4), (51, 4), (39, 22), (27, 4)], 1.2)
+        self._stroke(painter, self.OUTLINE_COLOR, [(27, 40), (51, 40), (39, 22), (27, 40)], 1.2)
+        self._draw_units(painter, color, self._slots['hourglass'])
 
     def _paint_stairs(self, painter, color):
-        """台阶：整条梯子对应一整天，小人位置 = 进度。"""
-        self._stroke(painter, self.OUTLINE_COLOR,
-                     [(18, 36), (28, 36), (28, 31), (38, 31), (38, 26), (48, 26),
-                      (48, 21), (58, 21), (58, 16), (68, 16)], 1.3)
-        fraction = self._progress / 100
-        x = 18 + fraction * 50
-        y = 36 - fraction * 20 - abs(math.sin(self._phase * 0.3)) * 0.8
-        self._fill_ellipse(painter, color, x, y, 2.6, 2.6)
+        """台阶：12 级石阶自左下向右上，亮起几级就是走了几格。"""
+        self._draw_units(painter, color, self._slots['stairs'])
 
 
 
