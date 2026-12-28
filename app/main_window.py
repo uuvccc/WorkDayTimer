@@ -1,8 +1,9 @@
+import math
 import os
 import random
 import datetime
-from PyQt5.QtCore import Qt, QTimer, QEvent, QObject
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PyQt5.QtCore import Qt, QTimer, QEvent, QObject, QPointF, QRectF
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (
     QWidget, QLabel, QMessageBox, QApplication, QSystemTrayIcon,
     QVBoxLayout, QHBoxLayout, QPushButton,
@@ -56,67 +57,212 @@ class ManualUpdateCheckEvent(QEvent):
         self.current_version = current_version
 
 
-class WorkProgressGrid(QWidget):
-    """工作时长刻度格：12 格按当日进度连续填充。
+class WorkProgressIndicator(QWidget):
+    """底部工作进度指示：多种纯图形样式，每小时随机换一种。
 
-    格子总数固定，一眼就能看出今天走完了几格、还剩几格，也不会因为数字
-    位数变化导致标签左右抖动。当前这一格按进度从左往右渐变填充，避免整格
-    黑白跳变；最后 10 分钟已点亮的格转橙红，提示快下班。
+    所有样式共用同一份进度（0-100），只是换成不同的隐喻：刻度格、咖啡液面、
+    蜡烛高度、植物长势、沙漏、台阶小人。整点随机切换样式，避免长期盯同一种
+    产生审美疲劳；进度颜色统一，最后 10 分钟转为橙红。
     """
 
-    COLUMNS = 6            # 每行 6 格
-    CELL_COUNT = 12        # 12 格对应一整天的工作时长
-    CELL_SIZE = 10
-    GAP = 3
+    STYLES = ('grid', 'coffee', 'candle', 'plant', 'hourglass', 'stairs')
+    WIDTH = 78
+    HEIGHT = 40
     URGENT_MINUTES = 10
+    ANIMATION_INTERVAL_MS = 200
 
     # 柔和的灰蓝：纯黑在浅色桌面上太重，压过宠物本身
     FILLED_COLOR = QColor(122, 128, 138, 205)
     EMPTY_COLOR = QColor(122, 128, 138, 60)
+    OUTLINE_COLOR = QColor(122, 128, 138, 120)
     URGENT_COLOR = QColor(226, 116, 100, 220)
+    FLAME_COLOR = QColor(226, 116, 100, 220)
+
+    # 刻度格样式参数
+    CELL_COLUMNS = 6
+    CELL_COUNT = 12
+    CELL_SIZE = 10
+    CELL_GAP = 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
         # 不拦截鼠标：点击穿透到主窗口，拖动窗口与右键菜单行为保持不变
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._full_cells = 0
-        self._partial_px = 0
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self._progress = 0.0
         self._urgent = False
-        rows = (self.CELL_COUNT + self.COLUMNS - 1) // self.COLUMNS
-        width = self.COLUMNS * self.CELL_SIZE + (self.COLUMNS - 1) * self.GAP
-        height = rows * self.CELL_SIZE + (rows - 1) * self.GAP
-        self.setFixedSize(width, height)
+        self._phase = 0
+        self._style = random.choice(self.STYLES)
+        self._hour_key = self._current_hour_key()
+        self._painters = {
+            'grid': self._paint_grid,
+            'coffee': self._paint_coffee,
+            'candle': self._paint_candle,
+            'plant': self._paint_plant,
+            'hourglass': self._paint_hourglass,
+            'stairs': self._paint_stairs,
+        }
+        logger.info(f"Progress indicator style: {self._style}")
+        # 火苗抖动、沙子下落、小人起伏这些小动画靠它推进
+        self._animation_timer = QTimer(self)
+        self._animation_timer.timeout.connect(self._advance_animation)
+        self._animation_timer.start(self.ANIMATION_INTERVAL_MS)
+
+    @staticmethod
+    def _current_hour_key():
+        return int(datetime.datetime.now().timestamp() // 3600)
 
     def set_state(self, progress, urgent=False):
-        """progress 为 0-100 的完成百分比。
-
-        整格数或当前格填充宽度（按像素）没变化时不重绘，100ms 刷新也不会造成重绘风暴。
-        """
-        cells = max(0.0, min(float(self.CELL_COUNT), progress / 100 * self.CELL_COUNT))
-        full_cells = int(cells)
-        partial_px = int(round((cells - full_cells) * self.CELL_SIZE))
-        if (full_cells == self._full_cells and partial_px == self._partial_px
-                and urgent == self._urgent):
-            return
-        self._full_cells = full_cells
-        self._partial_px = partial_px
+        """progress 为 0-100 的完成百分比。"""
+        self._progress = max(0.0, min(100.0, progress))
         self._urgent = urgent
+        self._switch_style_if_hour_changed()
         self.update()
+
+    # ── 样式轮换与动画 ─────────────────────────────────────
+
+    def _switch_style_if_hour_changed(self):
+        hour_key = self._current_hour_key()
+        if hour_key == self._hour_key:
+            return
+        self._hour_key = hour_key
+        previous = self._style
+        self._style = random.choice([s for s in self.STYLES if s != previous])
+        logger.info(f"Progress indicator style switched: {previous} -> {self._style}")
+
+    def _advance_animation(self):
+        self._phase = (self._phase + 1) % 600
+        self.update()
+
+    # ── 绘制 ──────────────────────────────────────────────
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        filled_color = self.URGENT_COLOR if self._urgent else self.FILLED_COLOR
-        for index in range(self.CELL_COUNT):
-            row, column = divmod(index, self.COLUMNS)
-            x = column * (self.CELL_SIZE + self.GAP)
-            y = row * (self.CELL_SIZE + self.GAP)
-            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, self.EMPTY_COLOR)
-            if index < self._full_cells:
-                painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, filled_color)
-            elif index == self._full_cells and self._partial_px > 0:
-                # 当前这一格按进度从左往右填，保留格内的连续过渡
-                painter.fillRect(x, y, self._partial_px, self.CELL_SIZE, filled_color)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        color = self.URGENT_COLOR if self._urgent else self.FILLED_COLOR
+        self._painters[self._style](painter, color)
         painter.end()
+
+    def _fill_shape(self, painter, color, points):
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+
+    def _stroke(self, painter, color, points, width=1.4):
+        painter.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+
+    def _fill_ellipse(self, painter, color, cx, cy, rx, ry):
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawEllipse(QRectF(cx - rx, cy - ry, rx * 2, ry * 2))
+
+    def _paint_grid(self, painter, color):
+        rows = (self.CELL_COUNT + self.CELL_COLUMNS - 1) // self.CELL_COLUMNS
+        grid_width = self.CELL_COLUMNS * self.CELL_SIZE + (self.CELL_COLUMNS - 1) * self.CELL_GAP
+        grid_height = rows * self.CELL_SIZE + (rows - 1) * self.CELL_GAP
+        left = (self.WIDTH - grid_width) // 2
+        top = (self.HEIGHT - grid_height) // 2
+        cells = self._progress / 100 * self.CELL_COUNT
+        full_cells = int(cells)
+        partial_px = int(round((cells - full_cells) * self.CELL_SIZE))
+        for index in range(self.CELL_COUNT):
+            row, column = divmod(index, self.CELL_COLUMNS)
+            x = left + column * (self.CELL_SIZE + self.CELL_GAP)
+            y = top + row * (self.CELL_SIZE + self.CELL_GAP)
+            painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, self.EMPTY_COLOR)
+            if index < full_cells:
+                painter.fillRect(x, y, self.CELL_SIZE, self.CELL_SIZE, color)
+            elif index == full_cells and partial_px > 0:
+                # 当前这一格按进度从左往右填，保留格内的连续过渡
+                painter.fillRect(x, y, partial_px, self.CELL_SIZE, color)
+
+    def _paint_coffee(self, painter, color):
+        """咖啡液面：液面高度 = 剩余。"""
+        # 杯身（上宽下窄）与把手
+        self._stroke(painter, self.OUTLINE_COLOR,
+                     [(24, 15), (25, 30), (27, 34), (49, 34), (51, 30), (52, 15)], 1.4)
+        painter.setPen(QPen(self.OUTLINE_COLOR, 1.4, Qt.SolidLine, Qt.RoundCap))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawArc(QRectF(50, 18, 10, 11), -70 * 16, 140 * 16)
+
+        # 液面按剩余比例从杯底往上长
+        remaining = 1 - self._progress / 100
+        inner_bottom = 32
+        inner_height = 14
+        liquid_height = max(1.0, remaining * inner_height)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawRect(QRectF(27, inner_bottom - liquid_height, 22, liquid_height))
+
+        # 热气：随相位轻微上下浮动
+        steam_alpha = 70 + int(50 * math.sin(self._phase * 0.25))
+        steam_color = QColor(122, 128, 138, max(30, steam_alpha))
+        for index, x in enumerate((31, 39, 47)):
+            offset = math.sin(self._phase * 0.3 + index) * 1.2
+            self._stroke(painter, steam_color, [(x, 13 + offset), (x, 7 + offset)], 1.2)
+
+    def _paint_candle(self, painter, color):
+        """蜡烛：烛身长度 = 剩余，火苗会轻微抖动。"""
+        base_y = 36
+        remaining = 1 - self._progress / 100
+        body_height = 6 + remaining * 22
+        body_top = base_y - body_height
+        self._stroke(painter, self.OUTLINE_COLOR, [(29, base_y), (49, base_y)], 1.4)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawRect(QRectF(34, body_top, 10, body_height))
+        self._stroke(painter, self.OUTLINE_COLOR, [(39, body_top), (39, body_top - 3)], 1.2)
+
+        flicker = math.sin(self._phase * 0.5)
+        self._fill_ellipse(painter, self.FLAME_COLOR,
+                           39, body_top - 7 + flicker * 0.6, 2.6, 4.4 + flicker * 0.5)
+
+    def _paint_plant(self, painter, color):
+        """植物：从土里长出来的高度 = 进度，末段开花。"""
+        self._fill_shape(painter, self.EMPTY_COLOR, [(32, 30), (46, 30), (44, 36), (34, 36)])
+        sway = math.sin(self._phase * 0.2) * 0.8
+        growth = self._progress / 100
+        stem_top_y = 30 - growth * 24
+        self._stroke(painter, color, [(39, 30), (39 + sway, stem_top_y)], 2.0)
+
+        if growth >= 0.35:
+            leaf_y = 30 - growth * 15
+            self._fill_ellipse(painter, color, 35 + sway, leaf_y, 3.6, 2.0)
+        if growth >= 0.65:
+            leaf_y = 30 - growth * 19
+            self._fill_ellipse(painter, color, 43 + sway, leaf_y, 3.6, 2.0)
+        if growth >= 0.85:
+            self._fill_ellipse(painter, self.FLAME_COLOR, 39 + sway, stem_top_y - 1.5, 2.4, 2.4)
+
+    def _paint_hourglass(self, painter, color):
+        """沙漏：上瓶沙量 = 剩余，下瓶沙量 = 已过。"""
+        self._stroke(painter, self.OUTLINE_COLOR, [(28, 5), (50, 5)], 1.6)
+        self._stroke(painter, self.OUTLINE_COLOR, [(28, 35), (50, 35)], 1.6)
+        # 上下两个三角分别画，避免一条折线在颈部连成 Z 字
+        self._stroke(painter, self.OUTLINE_COLOR, [(28, 7), (50, 7), (39, 20), (28, 7)], 1.2)
+        self._stroke(painter, self.OUTLINE_COLOR, [(28, 33), (50, 33), (39, 20), (28, 33)], 1.2)
+
+        remaining = 1 - self._progress / 100
+        self._fill_shape(painter, color, [(28, 7), (50, 7), (39, 7 + 12 * remaining)])
+        self._fill_shape(painter, color,
+                         [(28, 33), (50, 33), (39, 33 - 12 * self._progress / 100)])
+
+        # 颈部落沙：三个点循环下落
+        for index in range(3):
+            y = 20 + ((self._phase * 0.6 + index * 4) % 12)
+            self._fill_ellipse(painter, color, 39, y, 0.9, 0.9)
+
+    def _paint_stairs(self, painter, color):
+        """台阶：整条梯子对应一整天，小人位置 = 进度。"""
+        self._stroke(painter, self.OUTLINE_COLOR,
+                     [(18, 36), (28, 36), (28, 31), (38, 31), (38, 26), (48, 26),
+                      (48, 21), (58, 21), (58, 16), (68, 16)], 1.3)
+        fraction = self._progress / 100
+        x = 18 + fraction * 50
+        y = 36 - fraction * 20 - abs(math.sin(self._phase * 0.3)) * 0.8
+        self._fill_ellipse(painter, color, x, y, 2.6, 2.6)
 
 
 
@@ -194,9 +340,9 @@ class MainWindow(QWidget):
         self.time_label.setAlignment(Qt.AlignCenter)
         self.time_label.setStyleSheet("background: transparent; color: #000000; font-size: 10px; font-weight: bold;")
 
-        # 工作时长刻度格：常驻底部的纯图形进度指示
+        # 工作进度指示：常驻底部的纯图形进度，样式每小时随机轮换
         self.work_start_time = None
-        self.progress_grid = WorkProgressGrid(self)
+        self.progress_indicator = WorkProgressIndicator(self)
 
         # 动画文件名标签：常驻底部小字，仅 ASCII 模式显示当前播放的动画文件名
         self.filename_label = QLabel('', self)
@@ -246,7 +392,7 @@ class MainWindow(QWidget):
         # 水平居中固定：adjustSize() 让 label 宽度随文本变宽变窄，
         # 若不做水平居中，文本中心点会左右漂移（倒计时跳来跳去）。
         layout.addWidget(self.time_label, 0, Qt.AlignHCenter)
-        layout.addWidget(self.progress_grid, 0, Qt.AlignHCenter)
+        layout.addWidget(self.progress_indicator, 0, Qt.AlignHCenter)
         layout.addWidget(self.filename_label, 0, Qt.AlignHCenter)
 
         self.setParent(None)
@@ -482,7 +628,7 @@ class MainWindow(QWidget):
         self.show()
 
     def _update_work_progress(self):
-        """按当日实际时间刷新刻度格（不依赖下班提醒是否开启）。
+        """按当日实际时间刷新底部进度指示（不依赖下班提醒是否开启）。
 
         原先的秒数取自 reminder_timer，一旦关闭「下班提醒」该定时器不存在，
         显示就永远停在 0；这里改用 work_start_time / timer_expiry 自己算。
@@ -497,8 +643,8 @@ class MainWindow(QWidget):
         progress = (now - self.work_start_time).total_seconds() / total_seconds * 100
         progress = max(0.0, min(100.0, progress))
         remaining_seconds = (self.timer_expiry - now).total_seconds()
-        urgent = 0 < remaining_seconds <= WorkProgressGrid.URGENT_MINUTES * 60
-        self.progress_grid.set_state(progress, urgent)
+        urgent = 0 < remaining_seconds <= WorkProgressIndicator.URGENT_MINUTES * 60
+        self.progress_indicator.set_state(progress, urgent)
         return remaining_seconds
 
     # ── ASCII 动画播放器 ───────────────────────────────────
